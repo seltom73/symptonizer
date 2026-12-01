@@ -34,6 +34,7 @@ final class DayEntry {
     var packTimes: [Date]?       // Uhrzeit jeder angebrochenen Packung
     var steps: Int?              // Schritte aus Apple Health
     var sleepState: Int?         // nil/1 = von Hand, 0 = unbekannt, 2 = Apple Health
+    var habitsDone: [String]?    // Ab Version 3: IDs der abgehakten Gewohnheiten
 
     init(day: Date) {
         self.day = Calendar.current.startOfDay(for: day)
@@ -56,6 +57,7 @@ final class DayEntry {
         self.packTimes = nil
         self.steps = nil
         self.sleepState = SleepState.unknown.rawValue
+        self.habitsDone = nil
     }
 
     // MARK: Bequeme Zugriffe

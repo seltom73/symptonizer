@@ -123,6 +123,11 @@ struct EntryEditorView: View {
                 .padding(.horizontal)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
 
+                SectionHeader(title: "Gewohnheiten", subtitle: "Antippen zum Abhaken. Wird sofort gespeichert.")
+                    .padding(.top, 8)
+
+                HabitsCard(day: day, entry: existing)
+
                 SectionHeader(title: "Was war an diesem Tag?", subtitle: nil)
                     .padding(.top, 8)
 

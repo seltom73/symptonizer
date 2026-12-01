@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage("morningOn") private var morningOn = false
     @AppStorage("morningMinutes") private var morningMinutes = 8 * 60
     @AppStorage("healthOn") private var healthOn = false
+    @AppStorage(HabitStore.key) private var habitsRaw = ""
     @State private var permissionDenied = false
 
     var body: some View {
@@ -65,6 +66,16 @@ struct SettingsView: View {
                     .disabled(!Health.isAvailable)
                 } footer: {
                     Text("Liest nur, schreibt nichts. Schlaf: die Nacht, die am Morgen des Tages endet. Von Hand eingetragener Schlaf wird nicht überschrieben.")
+                }
+
+                Section {
+                    NavigationLink {
+                        HabitListView()
+                    } label: {
+                        Label("Gewohnheiten", systemImage: "checklist")
+                    }
+                } footer: {
+                    Text("Liste zum Abhaken im Tab „Heute“. Bearbeiten, sortieren, ausblenden oder neue hinzufügen.")
                 }
 
                 Section {
@@ -128,7 +139,7 @@ struct SettingsView: View {
     private func exportFile() -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Symptomizer.csv")
         // BOM, damit Excel die Umlaute richtig erkennt
-        let text = "\u{FEFF}" + Analysis.csv(entries)
+        let text = "\u{FEFF}" + Analysis.csv(entries, habits: HabitStore.decode(habitsRaw).filter { !$0.hidden })
         try? text.data(using: .utf8)?.write(to: url, options: .atomic)
         return url
     }

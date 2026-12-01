@@ -296,16 +296,22 @@ enum Analysis {
     /// Vergleicht die Beschwerde-Stufe an Tagen mit und ohne Faktor.
     /// lagDays = 0: am selben Tag, lagDays = 1: am Tag danach.
     static func compare(_ entries: [DayEntry], symptom: Symptom, factor: Factor, lagDays: Int) -> Comparison {
+        let ctx = FactorContext(entries)
+        return compare(entries, symptom: symptom, lagDays: lagDays) { factor.applies(to: $0, ctx) }
+    }
+
+    /// Allgemeine Form: `condition` sagt für einen Tag, ob der Faktor zutrifft (nil = unbekannt).
+    static func compare(_ entries: [DayEntry], symptom: Symptom, lagDays: Int,
+                        condition: (DayEntry) -> Bool?) -> Comparison {
         let cal = Calendar.current
         var byDay: [Date: DayEntry] = [:]
         for e in entries { byDay[cal.startOfDay(for: e.day)] = e }
 
-        let ctx = FactorContext(entries)
         var with: [Int] = []
         var without: [Int] = []
 
         for e in entries {
-            guard let applies = factor.applies(to: e, ctx),
+            guard let applies = condition(e),
                   let target = cal.date(byAdding: .day, value: lagDays, to: e.day),
                   let t = byDay[cal.startOfDay(for: target)], t.hasSymptoms else { continue }
             let value = t[keyPath: symptom.keyPath]
@@ -321,7 +327,7 @@ enum Analysis {
         return sorted.count % 2 == 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
     }
 
-    static func csv(_ entries: [DayEntry]) -> String {
+    static func csv(_ entries: [DayEntry], habits: [Habit] = []) -> String {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "yyyy-MM-dd"
@@ -331,7 +337,9 @@ enum Analysis {
 
         func dec(_ x: Double) -> String { String(format: "%.1f", x).replacingOccurrences(of: ".", with: ",") }
 
-        var lines = ["Datum;Beschwerden_erfasst;Stimme;Blähbauch;Durchfall;Spannung;Unruhe;Erschöpfung;Schlaf_h;Schlaf_Quelle;Schritte;Alkohol;Packungen;Packung_Uhrzeiten;Zigaretten_alt;Kaffee;Regelmäßig_gegessen;Notiz"]
+        var lines = ["Datum;Beschwerden_erfasst;Stimme;Blähbauch;Durchfall;Spannung;Unruhe;Erschöpfung;Schlaf_h;Schlaf_Quelle;Schritte;Alkohol;Packungen;Packung_Uhrzeiten;Zigaretten_alt;Kaffee;Regelmäßig_gegessen"]
+        let header = lines[0] + habits.map { ";Gewohnheit_" + $0.name.replacingOccurrences(of: ";", with: ",") }.joined() + ";Notiz"
+        lines = [header]
         for e in entries.sorted(by: { $0.day < $1.day }) {
             let note = "\"" + e.note
                 .replacingOccurrences(of: "\"", with: "\"\"")
@@ -354,9 +362,10 @@ enum Analysis {
                 times,
                 e.packs == nil && e.cigarettes > 0 ? "\(e.cigarettes)" : "",
                 "\(e.coffee)",
-                e.regularMeals ? "ja" : "nein",
-                note
+                e.regularMeals ? "ja" : "nein"
             ]
+            fields += habits.map { h in h.state(e).map { $0 ? "ja" : "nein" } ?? "" }
+            fields.append(note)
             lines.append(fields.joined(separator: ";"))
         }
         return lines.joined(separator: "\n")

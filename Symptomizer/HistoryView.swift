@@ -37,6 +37,10 @@ struct HistoryView: View {
                             .padding(.vertical, 8)
                     }
 
+                    Section("Gewohnheiten") {
+                        HabitWeekView(entries: entries)
+                    }
+
                     Section("Einträge") {
                         ForEach(entries) { entry in
                             NavigationLink {

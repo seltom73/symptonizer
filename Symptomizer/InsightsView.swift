@@ -4,6 +4,7 @@ import SwiftData
 struct InsightsView: View {
     @Query(sort: \DayEntry.day) private var entries: [DayEntry]
     @State private var symptom: Symptom = .voice
+    @AppStorage(HabitStore.key) private var habitsRaw = ""
 
     private let minimumDays = 14
 
@@ -16,6 +17,8 @@ struct InsightsView: View {
                 if pace.days > 0 {
                     SmokingSection(pace: pace)
                 }
+
+                HabitBalanceSection(entries: entries)
 
                 if recordedDays < minimumDays {
                     ContentUnavailableView(
@@ -46,6 +49,15 @@ struct InsightsView: View {
                                 factor: factor,
                                 sameDay: Analysis.compare(entries, symptom: symptom, factor: factor, lagDays: 0),
                                 nextDay: Analysis.compare(entries, symptom: symptom, factor: factor, lagDays: 1)
+                            )
+                        }
+                        ForEach(HabitStore.decode(habitsRaw).filter { $0.nextDay && !$0.hidden }) { habit in
+                            FactorRow(
+                                title: "Ohne „\(habit.name)“",
+                                icon: habit.icon,
+                                hint: nil,
+                                sameDay: Analysis.compare(entries, symptom: symptom, lagDays: 0) { e in habit.state(e).map { !$0 } },
+                                nextDay: Analysis.compare(entries, symptom: symptom, lagDays: 1) { e in habit.state(e).map { !$0 } }
                             )
                         }
                     }
@@ -129,17 +141,31 @@ struct AverageRow: View {
 }
 
 struct FactorRow: View {
-    let factor: Factor
+    let title: String
+    let icon: String
+    let hint: String?
     let sameDay: Comparison
     let nextDay: Comparison
 
+    init(factor: Factor, sameDay: Comparison, nextDay: Comparison) {
+        self.init(title: factor.title, icon: factor.icon, hint: factor.hint, sameDay: sameDay, nextDay: nextDay)
+    }
+
+    init(title: String, icon: String, hint: String?, sameDay: Comparison, nextDay: Comparison) {
+        self.title = title
+        self.icon = icon
+        self.hint = hint
+        self.sameDay = sameDay
+        self.nextDay = nextDay
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label(factor.title, systemImage: factor.icon)
+            Label(title, systemImage: icon)
                 .font(.headline)
             line("Am selben Tag", sameDay)
             line("Am Tag danach", nextDay)
-            if let hint = factor.hint {
+            if let hint {
                 Text(hint)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
