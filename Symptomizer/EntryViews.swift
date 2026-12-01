@@ -5,7 +5,11 @@ import WidgetKit
 // MARK: - Tab „Heute“
 
 struct TodayView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var day = Date()
+    /// true, solange „Heute“ gewählt ist. Dann springt der Tab nach Mitternacht
+    /// bzw. beim nächsten Öffnen automatisch auf den neuen Tag.
+    @State private var followsToday = true
 
     var body: some View {
         NavigationStack {
@@ -14,10 +18,33 @@ struct TodayView: View {
                 .navigationTitle(title)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        DatePicker("Tag", selection: $day, in: ...Date(), displayedComponents: .date)
+                        DatePicker("Tag", selection: pickedDay, in: ...Date(), displayedComponents: .date)
                             .labelsHidden()
                     }
                 }
+        }
+        .onAppear(perform: catchUpToToday)
+        .onChange(of: scenePhase) {
+            if scenePhase == .active { catchUpToToday() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            catchUpToToday()
+        }
+    }
+
+    private var pickedDay: Binding<Date> {
+        Binding(
+            get: { day },
+            set: { newValue in
+                day = newValue
+                followsToday = Calendar.current.isDateInToday(newValue)
+            }
+        )
+    }
+
+    private func catchUpToToday() {
+        if followsToday && !Calendar.current.isDateInToday(day) {
+            day = .now
         }
     }
 
@@ -39,6 +66,9 @@ struct EntryEditorView: View {
     let day: Date
     let showsQuickCards: Bool
     @State private var draft = EntryDraft()
+    /// Stand aus der Datenbank, auf dem der Entwurf beruht. Weicht der Entwurf davon ab,
+    /// hat der Nutzer etwas geändert, das noch nicht gespeichert ist.
+    @State private var baseline = EntryDraft()
     @State private var loaded = false
     @State private var savedCount = 0
     @State private var healthSteps: Int?
@@ -134,12 +164,20 @@ struct EntryEditorView: View {
         }
         .background(Color(.systemGroupedBackground))
         .scrollDismissesKeyboard(.interactively)
-        .onAppear {
-            guard !loaded else { return }
-            draft = EntryDraft(entry: existing)
-            loaded = true
-        }
+        .onAppear { syncFromStore(force: !loaded) }
+        .onChange(of: EntryDraft(entry: existing)) { syncFromStore(force: false) }
         .task { await loadHealth() }
+    }
+
+    /// Übernimmt die gespeicherten Werte (z. B. nach Änderungen im Verlauf, im Widget
+    /// oder aus der Mitteilung), solange im Formular nichts Ungespeichertes steht.
+    private func syncFromStore(force: Bool) {
+        let stored = EntryDraft(entry: existing)
+        if force || draft == baseline {
+            draft = stored
+        }
+        baseline = stored
+        loaded = true
     }
 
     /// Schlaf und Schritte aus Apple Health vorbelegen, ohne Werte von Hand zu überschreiben.
@@ -149,8 +187,11 @@ struct EntryEditorView: View {
         healthSteps = steps[day]
         if existing?.sleep != .manual, let h = await Health.sleepHours(for: day) {
             if draft.sleepHours == nil || draft.sleepFromHealth {
+                let untouched = draft == baseline
                 draft.sleepHours = h
                 draft.sleepFromHealth = true
+                // Ein Wert aus Health ist keine Änderung des Nutzers.
+                if untouched { baseline = draft }
             }
         }
     }
@@ -160,6 +201,8 @@ struct EntryEditorView: View {
         draft.apply(to: entry)
         if let healthSteps { entry.steps = healthSteps }
         try? context.save()
+        draft = EntryDraft(entry: entry)
+        baseline = draft
         savedCount += 1
     }
 }
