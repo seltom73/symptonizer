@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import WidgetKit
 
 // MARK: - Tab „Heute“
 
@@ -8,7 +9,7 @@ struct TodayView: View {
 
     var body: some View {
         NavigationStack {
-            EntryEditorView(day: day)
+            EntryEditorView(day: day, showsQuickCards: true)
                 .id(Calendar.current.startOfDay(for: day))
                 .navigationTitle(title)
                 .toolbar {
@@ -33,23 +34,28 @@ struct TodayView: View {
 struct EntryEditorView: View {
     @Environment(\.modelContext) private var context
     @Query private var matches: [DayEntry]
+    @AppStorage("healthOn") private var healthOn = false
 
     let day: Date
+    let showsQuickCards: Bool
     @State private var draft = EntryDraft()
     @State private var loaded = false
     @State private var savedCount = 0
+    @State private var healthSteps: Int?
 
-    init(day: Date) {
+    init(day: Date, showsQuickCards: Bool = false) {
         let start = Calendar.current.startOfDay(for: day)
         self.day = start
+        self.showsQuickCards = showsQuickCards
         _matches = Query(filter: #Predicate<DayEntry> { $0.day == start })
     }
 
     private var existing: DayEntry? { matches.first }
+    private var isToday: Bool { Calendar.current.isDateInToday(day) }
 
-    /// Gespeichert = es gibt einen Eintrag und das Formular weicht nicht davon ab.
+    /// Gespeichert = Beschwerden sind erfasst und das Formular weicht nicht davon ab.
     private var isSaved: Bool {
-        guard let existing else { return false }
+        guard let existing, existing.hasSymptoms else { return false }
         var current = draft
         current.note = current.note.trimmingCharacters(in: .whitespacesAndNewlines)
         return current == EntryDraft(entry: existing)
@@ -58,27 +64,44 @@ struct EntryEditorView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if existing != nil {
+                if showsQuickCards && isToday {
+                    AlcoholYesterdayCard()
+                }
+
+                PackCard(day: day, entry: existing)
+
+                if existing?.hasSymptoms == true {
                     Label("Dieser Tag ist schon erfasst. Du kannst ihn hier ändern.", systemImage: "checkmark.circle.fill")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
-                SectionHeader(title: "Wie ging es dir?", subtitle: "0 = keine Beschwerden · 10 = sehr stark")
+                SectionHeader(title: isToday ? "Wie war heute?" : "Wie war der Tag?",
+                              subtitle: "Am besten am Abend, für den heutigen Tag.")
+                    .padding(.top, 4)
 
-                ForEach(Symptom.allCases) { symptom in
-                    SymptomCard(symptom: symptom, value: $draft[dynamicMember: symptom.draftKeyPath])
+                LevelLegend()
+
+                VStack(spacing: 0) {
+                    ForEach(Symptom.allCases) { symptom in
+                        LevelRow(symptom: symptom, value: $draft[dynamicMember: symptom.draftKeyPath])
+                        if symptom != Symptom.allCases.last {
+                            Divider().padding(.leading, 44)
+                        }
+                    }
                 }
+                .padding(.horizontal)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
 
                 SectionHeader(title: "Was war an diesem Tag?", subtitle: nil)
                     .padding(.top, 8)
 
                 VStack(spacing: 0) {
-                    SleepRow(value: $draft.sleepHours)
+                    SleepRow(value: $draft.sleepHours, fromHealth: $draft.sleepFromHealth)
                     Divider().padding(.leading, 44)
-                    CountRow(title: "Alkohol (Getränke)", icon: "wineglass", value: $draft.alcohol, range: 0...30)
+                    StepsRow(steps: existing?.steps ?? healthSteps, healthOn: healthOn)
                     Divider().padding(.leading, 44)
-                    CountRow(title: "Zigaretten", icon: "smoke", value: $draft.cigarettes, range: 0...80)
+                    AlcoholRow(level: $draft.alcoholLevel, isToday: isToday)
                     Divider().padding(.leading, 44)
                     CountRow(title: "Kaffee (Tassen)", icon: "cup.and.saucer.fill", value: $draft.coffee, range: 0...15)
                     Divider().padding(.leading, 44)
@@ -116,19 +139,138 @@ struct EntryEditorView: View {
             draft = EntryDraft(entry: existing)
             loaded = true
         }
+        .task { await loadHealth() }
+    }
+
+    /// Schlaf und Schritte aus Apple Health vorbelegen, ohne Werte von Hand zu überschreiben.
+    private func loadHealth() async {
+        guard healthOn, Health.isAvailable else { return }
+        let steps = await Health.steps(from: day, through: day)
+        healthSteps = steps[day]
+        if existing?.sleep != .manual, let h = await Health.sleepHours(for: day) {
+            if draft.sleepHours == nil || draft.sleepFromHealth {
+                draft.sleepHours = h
+                draft.sleepFromHealth = true
+            }
+        }
     }
 
     private func save() {
-        let entry: DayEntry
-        if let existing {
-            entry = existing
-        } else {
-            entry = DayEntry(day: day)
-            context.insert(entry)
-        }
+        let entry = existing ?? SharedStore.entry(for: day, in: context, create: true)!
         draft.apply(to: entry)
+        if let healthSteps { entry.steps = healthSteps }
         try? context.save()
         savedCount += 1
+    }
+}
+
+// MARK: - Alkohol gestern (morgens)
+
+struct AlcoholYesterdayCard: View {
+    @Environment(\.modelContext) private var context
+    @Query private var matches: [DayEntry]
+    private let yesterday: Date
+
+    init() {
+        let cal = Calendar.current
+        let y = cal.date(byAdding: .day, value: -1, to: cal.startOfDay(for: .now)) ?? .now
+        yesterday = y
+        _matches = Query(filter: #Predicate<DayEntry> { $0.day == y })
+    }
+
+    var body: some View {
+        if matches.first?.alcoholLevel == nil {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Alkohol gestern?", systemImage: "wineglass")
+                    .font(.headline)
+                Text("Anzahl Getränke. Wird beim gestrigen Tag gespeichert.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    ForEach(AlcoholLevel.allCases) { level in
+                        Button(level.label) { answer(level) }
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            .padding()
+            .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
+            .transition(.opacity)
+        }
+    }
+
+    private func answer(_ level: AlcoholLevel) {
+        withAnimation {
+            let e = SharedStore.entry(for: yesterday, in: context, create: true)
+            e?.alcoholLevel = level.rawValue
+            try? context.save()
+        }
+    }
+}
+
+// MARK: - Packungs-Zähler
+
+struct PackCard: View {
+    @Environment(\.modelContext) private var context
+    let day: Date
+    let entry: DayEntry?
+    @State private var tapCount = 0
+
+    private var isToday: Bool { Calendar.current.isDateInToday(day) }
+    private var count: Int { entry?.packs ?? 0 }
+    private var times: [Date] { (entry?.packTimes ?? []).sorted() }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(isToday ? "Zigarettenpackungen heute" : "Zigarettenpackungen", systemImage: "smoke")
+                    .font(.headline)
+                Spacer()
+                Text("\(count)")
+                    .font(.title2.bold().monospacedDigit())
+                    .contentTransition(.numericText(value: Double(count)))
+            }
+            if !times.isEmpty {
+                Text("angebrochen um " + times.map { $0.formatted(date: .omitted, time: .shortened) }.joined(separator: ", "))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Button {
+                    change(-1)
+                } label: {
+                    Label("Zurück", systemImage: "arrow.uturn.backward")
+                }
+                .buttonStyle(.bordered)
+                .disabled(count == 0)
+
+                if isToday {
+                    Button {
+                        change(1)
+                    } label: {
+                        Label("+1 Packung", systemImage: "plus")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            if isToday {
+                Text("Tipp: Mit dem Widget oder der Action-Taste geht es, ohne die App zu öffnen.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .sensoryFeedback(.increase, trigger: tapCount)
+        .animation(.snappy, value: count)
+    }
+
+    private func change(_ delta: Int) {
+        SharedStore.changePacks(by: delta, day: day, in: context)
+        WidgetCenter.shared.reloadAllTimelines()
+        tapCount += 1
     }
 }
 
@@ -148,33 +290,57 @@ struct SectionHeader: View {
     }
 }
 
-struct SymptomCard: View {
+struct LevelLegend: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(Level.allCases) { level in
+                HStack(spacing: 6) {
+                    Circle().fill(Color.level(level.rawValue)).frame(width: 8, height: 8)
+                    Text(level.label).bold()
+                    Text(level.explanation).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .font(.caption)
+    }
+}
+
+struct LevelRow: View {
     let symptom: Symptom
     @Binding var value: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Image(systemName: symptom.icon)
-                    .font(.title3)
-                    .foregroundStyle(Color.severity(value))
-                    .frame(width: 30)
+            Label {
                 Text(symptom.title).font(.headline)
-                Spacer()
-                Text("\(value)")
-                    .font(.title2.bold().monospacedDigit())
-                    .foregroundStyle(Color.severity(value))
-                    .contentTransition(.numericText(value: Double(value)))
+            } icon: {
+                Image(systemName: symptom.icon)
+                    .foregroundStyle(Color.level(value))
             }
-            Slider(
-                value: Binding(get: { Double(value) }, set: { value = Int($0.rounded()) }),
-                in: 0...10,
-                step: 1
-            )
-            .tint(Color.severity(value))
+            HStack(spacing: 6) {
+                ForEach(Level.allCases) { level in
+                    let selected = value == level.rawValue
+                    Button {
+                        value = level.rawValue
+                    } label: {
+                        Text(level.label)
+                            .font(.subheadline.weight(selected ? .bold : .regular))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(selected ? .white : .primary)
+                            .background(
+                                selected ? Color.level(level.rawValue) : Color(.tertiarySystemFill),
+                                in: RoundedRectangle(cornerRadius: 10)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(.vertical, 10)
         .animation(.snappy, value: value)
         .sensoryFeedback(.selection, trigger: value)
     }
@@ -201,16 +367,85 @@ struct CountRow: View {
 }
 
 struct SleepRow: View {
-    @Binding var value: Double
+    @Binding var value: Double?
+    @Binding var fromHealth: Bool
 
     var body: some View {
-        Stepper(value: $value, in: 0...14, step: 0.5) {
+        if let v = value {
+            Stepper(value: Binding(get: { v }, set: { value = $0; fromHealth = false }), in: 0...14, step: 0.5) {
+                HStack {
+                    Label("Schlaf", systemImage: "bed.double.fill")
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(v.formatted(.number.precision(.fractionLength(1))) + " h")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        if fromHealth {
+                            Text("Apple Health").font(.caption2).foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 8)
+        } else {
             HStack {
                 Label("Schlaf", systemImage: "bed.double.fill")
                 Spacer()
-                Text(value.formatted(.number.precision(.fractionLength(1))) + " h")
+                Text("nicht erfasst").foregroundStyle(.secondary)
+                Button("eintragen") {
+                    value = 7
+                    fromHealth = false
+                }
+                .buttonStyle(.borderless)
+            }
+            .padding(.vertical, 12)
+        }
+    }
+}
+
+struct StepsRow: View {
+    let steps: Int?
+    let healthOn: Bool
+
+    var body: some View {
+        HStack {
+            Label("Schritte", systemImage: "figure.walk")
+            Spacer()
+            if let steps {
+                Text(steps.formatted())
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+            } else {
+                Text(healthOn ? "keine Daten" : "Apple Health unter „Mehr“")
+                    .font(healthOn ? .body : .footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 12)
+    }
+}
+
+struct AlcoholRow: View {
+    @Binding var level: Int?
+    let isToday: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("Alkohol (Getränke)", systemImage: "wineglass")
+                Spacer()
+                Picker("Alkohol", selection: $level) {
+                    Text("offen").tag(Int?.none)
+                    ForEach(AlcoholLevel.allCases) { a in
+                        Text(a.label).tag(Int?.some(a.rawValue))
+                    }
+                }
+                .labelsHidden()
+            }
+            if isToday && level == nil {
+                Text("Wird morgen früh für heute abgefragt.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
             }
         }
         .padding(.vertical, 8)

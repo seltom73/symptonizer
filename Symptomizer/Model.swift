@@ -2,42 +2,27 @@ import Foundation
 import SwiftData
 import SwiftUI
 
-// MARK: - Gespeicherter Tageseintrag
+// DayEntry, Level, AlcoholLevel und SharedStore liegen in Shared/DayEntry.swift.
 
-@Model
-final class DayEntry {
-    @Attribute(.unique) var day: Date
+// MARK: - Umstieg auf Wort-Stufen
 
-    // Beschwerden: 0 = keine, 10 = sehr stark
-    var voice: Int
-    var bloating: Int
-    var diarrhea: Int
-    var tension: Int
-    var restlessness: Int
-    var exhaustion: Int
-
-    // Einflussfaktoren
-    var sleepHours: Double
-    var alcohol: Int
-    var cigarettes: Int
-    var coffee: Int
-    var regularMeals: Bool
-    var note: String
-
-    init(day: Date) {
-        self.day = Calendar.current.startOfDay(for: day)
-        self.voice = 0
-        self.bloating = 0
-        self.diarrhea = 0
-        self.tension = 0
-        self.restlessness = 0
-        self.exhaustion = 0
-        self.sleepHours = 7
-        self.alcohol = 0
-        self.cigarettes = 0
-        self.coffee = 0
-        self.regularMeals = true
-        self.note = ""
+enum Migration {
+    /// Rechnet alte Einträge (0–10, Alkohol als Anzahl) einmalig auf die neuen Stufen um.
+    @MainActor
+    static func run(in context: ModelContext) {
+        guard let all = try? context.fetch(FetchDescriptor<DayEntry>()) else { return }
+        var changed = false
+        for e in all where e.scaleVersion == nil || e.scaleVersion == 1 {
+            for s in Symptom.allCases {
+                e[keyPath: s.keyPath] = Level.from(oldScale: e[keyPath: s.keyPath]).rawValue
+            }
+            e.alcoholLevel = AlcoholLevel.from(count: e.alcohol).rawValue
+            e.symptomsRecorded = true
+            e.sleepState = SleepState.manual.rawValue
+            e.scaleVersion = 2
+            changed = true
+        }
+        if changed { try? context.save() }
     }
 }
 
@@ -50,9 +35,9 @@ struct EntryDraft: Equatable {
     var tension = 0
     var restlessness = 0
     var exhaustion = 0
-    var sleepHours = 7.0
-    var alcohol = 0
-    var cigarettes = 0
+    var sleepHours: Double? = nil
+    var sleepFromHealth = false
+    var alcoholLevel: Int? = nil
     var coffee = 0
     var regularMeals = true
     var note = ""
@@ -67,9 +52,9 @@ struct EntryDraft: Equatable {
         tension = e.tension
         restlessness = e.restlessness
         exhaustion = e.exhaustion
-        sleepHours = e.sleepHours
-        alcohol = e.alcohol
-        cigarettes = e.cigarettes
+        sleepHours = e.sleepValue
+        sleepFromHealth = e.sleep == .health
+        alcoholLevel = e.alcoholLevel
         coffee = e.coffee
         regularMeals = e.regularMeals
         note = e.note
@@ -82,12 +67,18 @@ struct EntryDraft: Equatable {
         e.tension = tension
         e.restlessness = restlessness
         e.exhaustion = exhaustion
-        e.sleepHours = sleepHours
-        e.alcohol = alcohol
-        e.cigarettes = cigarettes
+        if let sleepHours {
+            e.sleepHours = sleepHours
+            e.sleepState = (sleepFromHealth ? SleepState.health : SleepState.manual).rawValue
+        } else {
+            e.sleepState = SleepState.unknown.rawValue
+        }
+        e.alcoholLevel = alcoholLevel
         e.coffee = coffee
         e.regularMeals = regularMeals
         e.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        e.symptomsRecorded = true
+        e.scaleVersion = 2
     }
 }
 
@@ -156,17 +147,31 @@ enum Symptom: String, CaseIterable, Identifiable {
 
 // MARK: - Einflussfaktoren für die Mustersuche
 
+/// Kennzahlen über alle Tage, die einzelne Faktoren brauchen.
+struct FactorContext {
+    let smokingMedian: Double?
+    let stepsLowerThird: Int?
+
+    init(_ entries: [DayEntry]) {
+        smokingMedian = Analysis.median(entries.compactMap(\.smokingPacks))
+        let steps = entries.compactMap(\.steps).sorted()
+        stepsLowerThird = steps.count >= 6 ? steps[steps.count / 3] : nil
+    }
+}
+
 enum Factor: String, CaseIterable, Identifiable {
-    case alcohol, shortSleep, coffee, cigarettes, irregularMeals
+    case alcohol, alcoholMuch, shortSleep, lowSteps, coffee, smoking, irregularMeals
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .alcohol: "Alkohol getrunken"
+        case .alcoholMuch: "3 oder mehr Getränke"
         case .shortSleep: "Weniger als 6 h geschlafen"
+        case .lowSteps: "Weniger bewegt als üblich"
         case .coffee: "Mehr als 2 Kaffee"
-        case .cigarettes: "Mehr geraucht als üblich"
+        case .smoking: "Mehr geraucht als üblich"
         case .irregularMeals: "Unregelmäßig gegessen"
         }
     }
@@ -174,20 +179,43 @@ enum Factor: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .alcohol: "wineglass"
+        case .alcoholMuch: "wineglass.fill"
         case .shortSleep: "bed.double.fill"
+        case .lowSteps: "figure.walk"
         case .coffee: "cup.and.saucer.fill"
-        case .cigarettes: "smoke"
+        case .smoking: "smoke"
         case .irregularMeals: "fork.knife"
         }
     }
 
-    func applies(to e: DayEntry, cigaretteMedian: Double) -> Bool {
+    /// Hinweis, welche Zeile bei diesem Faktor mehr aussagt.
+    var hint: String? {
         switch self {
-        case .alcohol: e.alcohol > 0
-        case .shortSleep: e.sleepHours < 6
-        case .coffee: e.coffee > 2
-        case .cigarettes: Double(e.cigarettes) > cigaretteMedian
-        case .irregularMeals: !e.regularMeals
+        case .alcohol, .alcoholMuch: "Vor allem „am Tag danach“ ansehen."
+        case .lowSteps: "An schlechten Tagen bewegt man sich ohnehin weniger. Aussagekräftiger ist „am Tag danach“."
+        default: nil
+        }
+    }
+
+    /// nil = für diesen Tag unbekannt, der Tag zählt dann nicht mit.
+    func applies(to e: DayEntry, _ ctx: FactorContext) -> Bool? {
+        switch self {
+        case .alcohol:
+            return e.alcoholValue.map { $0 != AlcoholLevel.none }
+        case .alcoholMuch:
+            return e.alcoholValue.map { $0.rawValue >= AlcoholLevel.several.rawValue }
+        case .shortSleep:
+            return e.sleepValue.map { $0 < 6 }
+        case .lowSteps:
+            guard let s = e.steps, let limit = ctx.stepsLowerThird else { return nil }
+            return s <= limit
+        case .coffee:
+            return e.hasSymptoms ? e.coffee > 2 : nil
+        case .smoking:
+            guard let p = e.smokingPacks, let m = ctx.smokingMedian else { return nil }
+            return p > m
+        case .irregularMeals:
+            return e.hasSymptoms ? !e.regularMeals : nil
         }
     }
 }
@@ -214,56 +242,122 @@ struct Comparison {
     }
 }
 
+/// Wie schnell eine Packung aufgebraucht wird, aus den erfassten Uhrzeiten.
+struct SmokingPace {
+    /// Stunden zwischen zwei angebrochenen Packungen am selben Tag (über alle Tage gemittelt).
+    let hoursPerPack: Double?
+    /// Anzahl Abstände, aus denen gerechnet wurde.
+    let intervals: Int
+    /// Packungen je Tageszeit.
+    let byDaytime: [(name: String, count: Int)]
+    /// Durchschnittliche Uhrzeit der ersten Packung (Minuten nach Mitternacht).
+    let firstPackMinutes: Int?
+    /// Tage mit erfassten Uhrzeiten.
+    let days: Int
+
+    /// Grobe Schätzung bei 20 Zigaretten pro Packung.
+    var cigarettesPerHour: Double? { hoursPerPack.map { 20 / $0 } }
+
+    static let blocks: [(String, ClosedRange<Int>)] = [
+        ("Nacht 0–5", 0...4), ("Morgen 5–11", 5...10), ("Mittag 11–14", 11...13),
+        ("Nachmittag 14–18", 14...17), ("Abend 18–24", 18...23)
+    ]
+
+    init(_ entries: [DayEntry]) {
+        let cal = Calendar.current
+        var totalHours = 0.0
+        var count = 0
+        var blockCounts = Array(repeating: 0, count: Self.blocks.count)
+        var firsts: [Int] = []
+
+        for e in entries {
+            let times = (e.packTimes ?? []).sorted()
+            guard let first = times.first, let last = times.last else { continue }
+            if times.count >= 2 {
+                totalHours += last.timeIntervalSince(first) / 3600
+                count += times.count - 1
+            }
+            let c = cal.dateComponents([.hour, .minute], from: first)
+            firsts.append((c.hour ?? 0) * 60 + (c.minute ?? 0))
+            for t in times {
+                let h = cal.component(.hour, from: t)
+                if let i = Self.blocks.firstIndex(where: { $0.1.contains(h) }) { blockCounts[i] += 1 }
+            }
+        }
+        hoursPerPack = count > 0 && totalHours > 0 ? totalHours / Double(count) : nil
+        intervals = count
+        byDaytime = zip(Self.blocks.map(\.0), blockCounts).map { (name: $0, count: $1) }
+        firstPackMinutes = firsts.isEmpty ? nil : firsts.reduce(0, +) / firsts.count
+        days = firsts.count
+    }
+}
+
 enum Analysis {
-    /// Vergleicht den Beschwerdewert an Tagen mit und ohne Faktor.
+    /// Vergleicht die Beschwerde-Stufe an Tagen mit und ohne Faktor.
     /// lagDays = 0: am selben Tag, lagDays = 1: am Tag danach.
     static func compare(_ entries: [DayEntry], symptom: Symptom, factor: Factor, lagDays: Int) -> Comparison {
         let cal = Calendar.current
         var byDay: [Date: DayEntry] = [:]
         for e in entries { byDay[cal.startOfDay(for: e.day)] = e }
 
-        let median = cigaretteMedian(entries)
+        let ctx = FactorContext(entries)
         var with: [Int] = []
         var without: [Int] = []
 
         for e in entries {
-            guard let target = cal.date(byAdding: .day, value: lagDays, to: e.day),
-                  let t = byDay[cal.startOfDay(for: target)] else { continue }
+            guard let applies = factor.applies(to: e, ctx),
+                  let target = cal.date(byAdding: .day, value: lagDays, to: e.day),
+                  let t = byDay[cal.startOfDay(for: target)], t.hasSymptoms else { continue }
             let value = t[keyPath: symptom.keyPath]
-            if factor.applies(to: e, cigaretteMedian: median) {
-                with.append(value)
-            } else {
-                without.append(value)
-            }
+            if applies { with.append(value) } else { without.append(value) }
         }
         return Comparison(withValues: with, withoutValues: without)
     }
 
-    static func cigaretteMedian(_ entries: [DayEntry]) -> Double {
-        let sorted = entries.map(\.cigarettes).sorted()
-        guard !sorted.isEmpty else { return 0 }
+    static func median(_ values: [Double]) -> Double? {
+        let sorted = values.sorted()
+        guard !sorted.isEmpty else { return nil }
         let mid = sorted.count / 2
-        return sorted.count % 2 == 0 ? Double(sorted[mid - 1] + sorted[mid]) / 2 : Double(sorted[mid])
+        return sorted.count % 2 == 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
     }
 
     static func csv(_ entries: [DayEntry]) -> String {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "yyyy-MM-dd"
+        let tf = DateFormatter()
+        tf.locale = Locale(identifier: "en_US_POSIX")
+        tf.dateFormat = "HH:mm"
 
-        var lines = ["Datum;Stimme;Blähbauch;Durchfall;Spannung;Unruhe;Erschöpfung;Schlaf_h;Alkohol;Zigaretten;Kaffee;Regelmäßig_gegessen;Notiz"]
+        func dec(_ x: Double) -> String { String(format: "%.1f", x).replacingOccurrences(of: ".", with: ",") }
+
+        var lines = ["Datum;Beschwerden_erfasst;Stimme;Blähbauch;Durchfall;Spannung;Unruhe;Erschöpfung;Schlaf_h;Schlaf_Quelle;Schritte;Alkohol;Packungen;Packung_Uhrzeiten;Zigaretten_alt;Kaffee;Regelmäßig_gegessen;Notiz"]
         for e in entries.sorted(by: { $0.day < $1.day }) {
             let note = "\"" + e.note
                 .replacingOccurrences(of: "\"", with: "\"\"")
                 .replacingOccurrences(of: "\n", with: " ") + "\""
-            let sleep = String(e.sleepHours).replacingOccurrences(of: ".", with: ",")
-            lines.append([
-                df.string(from: e.day),
-                "\(e.voice)", "\(e.bloating)", "\(e.diarrhea)", "\(e.tension)",
-                "\(e.restlessness)", "\(e.exhaustion)", sleep,
-                "\(e.alcohol)", "\(e.cigarettes)", "\(e.coffee)",
-                e.regularMeals ? "ja" : "nein", note
-            ].joined(separator: ";"))
+            let symptoms = Symptom.allCases.map { e.hasSymptoms ? "\(e[keyPath: $0.keyPath])" : "" }
+            let sleepSource: String
+            switch e.sleep {
+            case .unknown: sleepSource = ""
+            case .manual: sleepSource = "Hand"
+            case .health: sleepSource = "Health"
+            }
+            let times = (e.packTimes ?? []).sorted().map { tf.string(from: $0) }.joined(separator: " ")
+            var fields = [df.string(from: e.day), e.hasSymptoms ? "ja" : "nein"]
+            fields += symptoms
+            fields += [
+                e.sleepValue.map(dec) ?? "", sleepSource,
+                e.steps.map { "\($0)" } ?? "",
+                e.alcoholValue?.label ?? "",
+                e.packs.map { "\($0)" } ?? "",
+                times,
+                e.packs == nil && e.cigarettes > 0 ? "\(e.cigarettes)" : "",
+                "\(e.coffee)",
+                e.regularMeals ? "ja" : "nein",
+                note
+            ]
+            lines.append(fields.joined(separator: ";"))
         }
         return lines.joined(separator: "\n")
     }
@@ -272,13 +366,11 @@ enum Analysis {
 // MARK: - Farben
 
 extension Color {
-    /// Grün (0) über Gelb bis Rot (10).
-    static func severity(_ value: Int) -> Color {
-        let t = Double(min(max(value, 0), 10)) / 10
+    /// Grün (gut) über Gelb und Orange bis Rot (sehr schlecht).
+    static func level(_ value: Double) -> Color {
+        let t = min(max(value, 0), 3) / 3
         return Color(hue: 0.33 * (1 - t), saturation: 0.7, brightness: 0.85)
     }
 
-    static func severity(_ value: Double) -> Color {
-        severity(Int(value.rounded()))
-    }
+    static func level(_ value: Int) -> Color { level(Double(value)) }
 }

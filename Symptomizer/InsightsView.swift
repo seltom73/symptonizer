@@ -7,14 +7,21 @@ struct InsightsView: View {
 
     private let minimumDays = 14
 
+    private var recordedDays: Int { entries.filter(\.hasSymptoms).count }
+
     var body: some View {
         NavigationStack {
             List {
-                if entries.count < minimumDays {
+                let pace = SmokingPace(entries)
+                if pace.days > 0 {
+                    SmokingSection(pace: pace)
+                }
+
+                if recordedDays < minimumDays {
                     ContentUnavailableView(
                         "Noch zu wenige Tage",
                         systemImage: "chart.bar.xaxis",
-                        description: Text("Muster werden ab etwa 2–4 Wochen sichtbar. Bisher erfasst: \(entries.count) \(entries.count == 1 ? "Tag" : "Tage").\n\nEinfach jeden Abend eintragen und hier nicht täglich nachschauen.")
+                        description: Text("Muster werden ab etwa 2–4 Wochen sichtbar. Bisher erfasst: \(recordedDays) \(recordedDays == 1 ? "Tag" : "Tage").\n\nEinfach jeden Abend eintragen und hier nicht täglich nachschauen.")
                     )
                 } else {
                     Section("Durchschnitt der letzten 30 Tage") {
@@ -30,7 +37,7 @@ struct InsightsView: View {
                             }
                         }
                     } footer: {
-                        Text("Verglichen wird der Durchschnitt an Tagen mit und ohne den jeweiligen Faktor, am selben Tag und am Tag danach. Ein Zusammenhang zeigt, wo es sich lohnt hinzuschauen. Er beweist aber noch keine Ursache.")
+                        Text("Verglichen wird die durchschnittliche Stufe (0 = gut … 3 = sehr schlecht) an Tagen mit und ohne den jeweiligen Faktor, am selben Tag und am Tag danach. Ein Zusammenhang zeigt, wo es sich lohnt hinzuschauen. Er beweist aber noch keine Ursache.")
                     }
 
                     Section("Mögliche Einflüsse auf: \(symptom.title)") {
@@ -50,9 +57,51 @@ struct InsightsView: View {
 
     private func average(of symptom: Symptom, days: Int) -> Double? {
         let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: .now) ?? .distantPast
-        let values = entries.filter { $0.day >= cutoff }.map { $0[keyPath: symptom.keyPath] }
+        let values = entries.filter { $0.day >= cutoff && $0.hasSymptoms }.map { $0[keyPath: symptom.keyPath] }
         guard !values.isEmpty else { return nil }
         return Double(values.reduce(0, +)) / Double(values.count)
+    }
+}
+
+struct SmokingSection: View {
+    let pace: SmokingPace
+
+    var body: some View {
+        Section {
+            if let h = pace.hoursPerPack, let perHour = pace.cigarettesPerHour {
+                LabeledContent("Eine Packung reicht etwa", value: hm(h))
+                LabeledContent("Das sind ungefähr", value: perHour.formatted(.number.precision(.fractionLength(1))) + " Zig./Stunde")
+            } else {
+                Text("Die Zeit pro Packung lässt sich berechnen, sobald an einem Tag mindestens zwei Packungen mit Uhrzeit erfasst sind.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            if let m = pace.firstPackMinutes {
+                LabeledContent("Erste Packung im Schnitt um", value: String(format: "%d:%02d", m / 60, m % 60))
+            }
+            let maxCount = max(pace.byDaytime.map(\.count).max() ?? 1, 1)
+            ForEach(pace.byDaytime, id: \.name) { block in
+                HStack {
+                    Text(block.name).font(.subheadline)
+                    Spacer()
+                    ProgressView(value: Double(block.count), total: Double(maxCount))
+                        .frame(width: 90)
+                    Text("\(block.count)")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, alignment: .trailing)
+                }
+            }
+        } header: {
+            Text("Rauchen nach Uhrzeit")
+        } footer: {
+            Text("Aus \(pace.days) \(pace.days == 1 ? "Tag" : "Tagen") mit erfassten Uhrzeiten. Gerechnet wird mit 20 Zigaretten pro Packung, nur innerhalb eines Tages (die Nacht zählt nicht mit).")
+        }
+    }
+
+    private func hm(_ hours: Double) -> String {
+        let total = Int((hours * 60).rounded())
+        return "\(total / 60) h \(String(format: "%02d", total % 60)) min"
     }
 }
 
@@ -65,8 +114,8 @@ struct AverageRow: View {
             Label(symptom.title, systemImage: symptom.icon)
             Spacer()
             if let average {
-                ProgressView(value: average, total: 10)
-                    .tint(Color.severity(average))
+                ProgressView(value: average, total: 3)
+                    .tint(Color.level(average))
                     .frame(width: 80)
                 Text(average.formatted(.number.precision(.fractionLength(1))))
                     .monospacedDigit()
@@ -90,6 +139,11 @@ struct FactorRow: View {
                 .font(.headline)
             line("Am selben Tag", sameDay)
             line("Am Tag danach", nextDay)
+            if let hint = factor.hint {
+                Text(hint)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
         }
         .padding(.vertical, 4)
     }
@@ -120,11 +174,11 @@ struct FactorRow: View {
         x.formatted(.number.precision(.fractionLength(1)))
     }
 
-    /// Ab etwa 1,5 Punkten Unterschied wird es interessant.
+    /// Auf der Skala 0–3 ist eine halbe Stufe Unterschied schon deutlich.
     private func color(for diff: Double) -> Color {
-        if diff >= 1.5 { return .red }
-        if diff >= 0.75 { return .orange }
-        if diff <= -1.5 { return .green }
+        if diff >= 0.5 { return .red }
+        if diff >= 0.25 { return .orange }
+        if diff <= -0.5 { return .green }
         return .secondary
     }
 }

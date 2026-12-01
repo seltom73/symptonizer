@@ -57,7 +57,7 @@ struct HistoryView: View {
 
     private var chartEntries: [DayEntry] {
         let cutoff = Calendar.current.date(byAdding: .day, value: -rangeDays, to: .now) ?? .distantPast
-        return Array(entries.filter { $0.day >= cutoff }.reversed())
+        return Array(entries.filter { $0.day >= cutoff && $0.hasSymptoms }.reversed())
     }
 
     private var chart: some View {
@@ -67,18 +67,25 @@ struct HistoryView: View {
                 x: .value("Tag", entry.day, unit: .day),
                 y: .value(symptom.title, value)
             )
-            .interpolationMethod(.catmullRom)
+            .interpolationMethod(.monotone)
             .foregroundStyle(Color.accentColor.opacity(0.6))
 
             PointMark(
                 x: .value("Tag", entry.day, unit: .day),
                 y: .value(symptom.title, value)
             )
-            .foregroundStyle(Color.severity(value))
+            .foregroundStyle(Color.level(value))
         }
-        .chartYScale(domain: 0...10)
+        .chartYScale(domain: 0...3)
         .chartYAxis {
-            AxisMarks(values: [0, 2, 4, 6, 8, 10])
+            AxisMarks(values: [0, 1, 2, 3]) { v in
+                AxisGridLine()
+                AxisValueLabel {
+                    if let i = v.as(Int.self), let level = Level(rawValue: i) {
+                        Text(level.label)
+                    }
+                }
+            }
         }
     }
 
@@ -104,24 +111,43 @@ struct EntryRow: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            HStack(spacing: 10) {
-                ForEach(Symptom.allCases) { s in
-                    let v = entry[keyPath: s.keyPath]
-                    VStack(spacing: 2) {
-                        Text("\(v)")
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(.white)
-                            .frame(width: 26, height: 26)
-                            .background(Color.severity(v), in: Circle())
-                        Text(s.shortTitle)
-                            .font(.system(size: 9))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+            if entry.hasSymptoms {
+                HStack(spacing: 10) {
+                    ForEach(Symptom.allCases) { s in
+                        let v = entry[keyPath: s.keyPath]
+                        VStack(spacing: 2) {
+                            Circle()
+                                .fill(Color.level(v))
+                                .frame(width: 22, height: 22)
+                            Text(s.shortTitle)
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(s.title): \(Level(rawValue: v)?.label ?? "")")
                     }
-                    .frame(maxWidth: .infinity)
                 }
+            } else {
+                Text("Beschwerden noch nicht eingetragen")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
             }
+            Text(factsLine)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
+    }
+
+    private var factsLine: String {
+        var parts: [String] = []
+        if let s = entry.sleepValue { parts.append("Schlaf " + s.formatted(.number.precision(.fractionLength(1))) + " h") }
+        if let st = entry.steps { parts.append(st.formatted() + " Schritte") }
+        if let a = entry.alcoholValue { parts.append("Alkohol " + a.label) }
+        if let p = entry.packs { parts.append("\(p) Pkg.") }
+        else if entry.cigarettes > 0 { parts.append("\(entry.cigarettes) Zig.") }
+        return parts.joined(separator: " · ")
     }
 }

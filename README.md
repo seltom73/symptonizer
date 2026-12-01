@@ -12,17 +12,19 @@ Alle Daten bleiben **nur auf dem iPhone**. Es gibt kein Konto, keine Cloud und k
 
 | Tab | Was er macht |
 |---|---|
-| **Heute** | Sechs Beschwerden per Schieberegler (0 = keine, 10 = sehr stark): Stimme, Blähbauch, Durchfall, Nacken- & Bauchspannung, innere Unruhe, Erschöpfung. Dazu Schlaf, Alkohol, Zigaretten, Kaffee, regelmäßige Mahlzeiten und eine optionale Notiz. Nachtragen ist über das Datum oben rechts möglich. |
+| **Heute** | Sechs Beschwerden in vier Stufen (gut · merklich · schlecht · sehr schlecht): Stimme, Blähbauch, Durchfall, Nacken- & Bauchspannung, innere Unruhe, Erschöpfung. Packungs-Zähler mit Uhrzeit, „Alkohol gestern?“ am Morgen, Schlaf und Schritte aus Apple Health, Kaffee, regelmäßige Mahlzeiten, Notiz. Nachtragen über das Datum oben rechts. |
 | **Verlauf** | Diagramm pro Beschwerde (30 Tage / 90 Tage / alles) und eine Liste aller Tage zum Ansehen, Ändern und Löschen |
-| **Muster** | Ab 14 Tagen: Durchschnitt an Tagen *mit* vs. *ohne* Faktor, am selben Tag und am Folgetag, farbig markiert |
-| **Mehr** | Tägliche Erinnerung und CSV-Export (für Numbers, Excel oder zur Auswertung) |
+| **Muster** | Rauchen nach Uhrzeit (Zeit pro Packung, Tageszeiten). Ab 14 Tagen: Durchschnitt an Tagen *mit* vs. *ohne* Faktor, am selben Tag und am Folgetag |
+| **Mehr** | Erinnerungen morgens (Alkohol, direkt beantwortbar) und abends, Apple Health, CSV-Export |
+| **Widget** | Packungen zählen auf Home- und Sperrbildschirm, ohne die App zu öffnen. Dazu Kurzbefehle für Action-Taste und Siri |
 
 ## Bauen & installieren
 
 Voraussetzungen: **Xcode 16 oder neuer**, iPhone mit **iOS 17 oder neuer**.
 
 1. Repository klonen und `Symptomizer.xcodeproj` öffnen.
-2. Target **Symptomizer** → **Signing & Capabilities** → bei **Team** deine Apple-ID wählen.
+2. Targets **Symptomizer** und **SymptomizerWidget** → **Signing & Capabilities** → bei **Team** deine Apple-ID wählen.
+   Beide brauchen die App Group `group.at.seltom73.symptomizer`, die App zusätzlich HealthKit.
    Ein kostenloser Account reicht. Falls der Bundle Identifier schon vergeben ist, ändere `at.seltom73.symptomizer` auf etwas Eigenes.
 3. Auf dem iPhone den **Entwicklermodus** einschalten: *Einstellungen → Datenschutz & Sicherheit → Entwicklermodus*.
 4. iPhone anschließen, oben als Ziel wählen und **▶ Run** drücken.
@@ -46,8 +48,11 @@ Symptomizer/
 ├── EntryViews.swift       Tab „Heute“ und Eingabeformular
 ├── HistoryView.swift      Tab „Verlauf“ mit Diagramm
 ├── InsightsView.swift     Tab „Muster“
-├── SettingsView.swift     Tab „Mehr“: Erinnerung, Export
+├── SettingsView.swift     Tab „Mehr“: Erinnerungen, Health, Export
+├── Health.swift           Schlaf und Schritte aus Apple Health
 └── Assets.xcassets        App-Icon (hell/dunkel/getönt), Akzentfarbe, Logo
+Shared/                    Datenmodell, gemeinsame Datenbank, Packungs-Intents (App + Widget)
+SymptomizerWidget/         Widget für den Packungs-Zähler
 ```
 
 ## Hinweis
